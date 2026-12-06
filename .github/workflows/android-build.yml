@@ -35,21 +35,29 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          accept-sdk-licenses: true
+      - name: Prepare Android SDK
+        run: |
+          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+
+      - name: Check Project Files
+        run: |
+          for f in settings.gradle.kts build.gradle.kts app/build.gradle.kts \
+                   app/src/main/AndroidManifest.xml \
+                   app/src/main/java/com/aether/app/MainActivity.kt; do
+            test -f "$f" || { echo "ERROR: missing $f"; exit 1; }
+          done
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK Artifact
-        if: success()
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AETHER-Android-Debug
-          path: "**/*.apk"
-          if-no-files-found: ignore
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
           retention-days: 14
 
       - name: Upload Build Reports
@@ -59,6 +67,5 @@ jobs:
           name: AETHER-Build-Error-Reports
           path: |
             **/build/reports/
-            **/build/test-results/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
