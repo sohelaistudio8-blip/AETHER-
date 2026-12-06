@@ -1,7 +1,5 @@
 name: AETHER | Android CI Build
 
-# Self-contained: this one file writes the whole Android project, then builds it.
-
 on:
   push:
     branches: [main]
@@ -21,227 +19,70 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Setup Java 17
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: |
+            platforms;android-34
+            build-tools;34.0.0
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Prepare Android SDK
+      - name: Prepare Android source tree
+        shell: bash
         run: |
-          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
-
-      - name: Generate project files
-        run: |
-          cat > settings.gradle.kts <<'AETHER_EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "AETHER"
-          include(":app")
-          AETHER_EOF
-          cat > build.gradle.kts <<'AETHER_EOF'
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
-          AETHER_EOF
-          cat > gradle.properties <<'AETHER_EOF'
-          android.useAndroidX=true
-          org.gradle.jvmargs=-Xmx2g
-          AETHER_EOF
-          mkdir -p app
-          cat > app/build.gradle.kts <<'AETHER_EOF'
-          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
-          android {
-              namespace = "com.aether.app"
-              compileSdk = 34
-              defaultConfig {
-                  applicationId = "com.aether.app"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "0.1"
-                  // Emulator -> your PC. For a real phone, set this to your deployed HTTPS server URL.
-                  buildConfigField("String", "SERVER_URL", "\"http://10.0.2.2:3000\"")
-              }
-              buildFeatures { compose = true; buildConfig = true }
-              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
-              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-              kotlinOptions { jvmTarget = "17" }
-              buildTypes { release { isMinifyEnabled = true; isShrinkResources = true } }
-          }
-          dependencies {
-              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
-              implementation("androidx.compose.material3:material3")
-              implementation("androidx.compose.foundation:foundation")
-              implementation("androidx.activity:activity-compose:1.9.0")
-          }
-          AETHER_EOF
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml <<'AETHER_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <!-- Only permission: internet. Voice input uses the system speech dialog, so no mic permission is needed. -->
-              <uses-permission android:name="android.permission.INTERNET" />
-              <queries><intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent></queries>
-              <application android:label="AETHER" android:usesCleartextTraffic="true"
-                  android:theme="@android:style/Theme.Material.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          AETHER_EOF
+          set -euo pipefail
+          test -s MainActivity.kt
+          test -s AndroidManifest.xml
+          test -s settings.gradle.kts
+          test -s build.gradle.kts
+          test -s app/build.gradle.kts
           mkdir -p app/src/main/java/com/aether/app
-          cat > app/src/main/java/com/aether/app/MainActivity.kt <<'AETHER_EOF'
-          package com.aether.app
+          install -m 0644 MainActivity.kt app/src/main/java/com/aether/app/MainActivity.kt
+          install -m 0644 AndroidManifest.xml app/src/main/AndroidManifest.xml
 
-          import android.content.Context
-          import android.content.Intent
-          import android.os.Bundle
-          import android.speech.RecognizerIntent
-          import android.speech.tts.TextToSpeech
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.rememberLauncherForActivityResult
-          import androidx.activity.compose.setContent
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.animation.core.*
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.lazy.LazyColumn
-          import androidx.compose.foundation.lazy.items
-          import androidx.compose.foundation.lazy.rememberLazyListState
-          import androidx.compose.foundation.shape.CircleShape
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.draw.alpha
-          import androidx.compose.ui.draw.scale
-          import androidx.compose.ui.graphics.Brush
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import androidx.core.view.WindowCompat
-          import kotlinx.coroutines.Dispatchers
-          import kotlinx.coroutines.launch
-          import kotlinx.coroutines.withContext
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.URL
-          import java.util.Locale
-
-          data class Msg(val role: String, val text: String) // role: "user" | "model"
-
-          val Bg = Color(0xFF050A18); val Panel = Color(0xFF0B1530); val Cy = Color(0xFF22E5FF); val Tx = Color(0xFFDBE8FF); val Err = Color(0xFFFF6B81)
-
-          fun callChat(msgs: List<Msg>): String {
-              val arr = JSONArray(); msgs.takeLast(20).forEach { arr.put(JSONObject().put("role", it.role).put("text", it.text)) }
-              val c = URL(BuildConfig.SERVER_URL + "/api/chat").openConnection() as HttpURLConnection
-              try {
-                  c.requestMethod = "POST"; c.connectTimeout = 15000; c.readTimeout = 40000; c.doOutput = true
-                  c.setRequestProperty("Content-Type", "application/json")
-                  c.outputStream.use { it.write(JSONObject().put("messages", arr).toString().toByteArray()) }
-                  val ok = c.responseCode in 200..299
-                  val body = (if (ok) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
-                  val j = runCatching { JSONObject(body) }.getOrNull()
-                  if (!ok) throw Exception(j?.optString("error").takeUnless { it.isNullOrBlank() } ?: "Server error (${c.responseCode})")
-                  return j?.optString("reply").orEmpty().ifBlank { "..." }
-              } finally { c.disconnect() }
-          }
-
-          class MainActivity : ComponentActivity() {
-              override fun onCreate(s: Bundle?) {
-                  super.onCreate(s); WindowCompat.setDecorFitsSystemWindows(window, false)
-                  setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Cy, background = Bg)) { Aether() } }
-              }
-          }
-
-          @Composable
-          fun Aether() {
-              val ctx = LocalContext.current; val scope = rememberCoroutineScope()
-              val prefs = remember { ctx.getSharedPreferences("aether", Context.MODE_PRIVATE) }
-              val msgs = remember { mutableStateListOf<Msg>().also { l ->
-                  runCatching { val a = JSONArray(prefs.getString("chat", "[]")); for (i in 0 until a.length()) a.getJSONObject(i).let { l.add(Msg(it.getString("role"), it.getString("text"))) } } } }
-              var input by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
-              var error by remember { mutableStateOf<String?>(null) }
-              var bnMic by remember { mutableStateOf(false) }; var speakOn by remember { mutableStateOf(true) }
-              val list = rememberLazyListState()
-              var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-              DisposableEffect(Unit) { val t = TextToSpeech(ctx) { }; tts = t; onDispose { t.stop(); t.shutdown() } }
-
-              fun save() { val a = JSONArray(); msgs.takeLast(100).forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }; prefs.edit().putString("chat", a.toString()).apply() }
-              fun speak(t: String) { if (!speakOn) return; val bn = t.any { it in '\u0980'..'\u09FF' }
-                  tts?.language = if (bn) Locale("bn", "BD") else Locale.US; tts?.speak(t.replace(Regex("[*_`#]"), ""), TextToSpeech.QUEUE_FLUSH, null, "a") }
-              fun ask() { busy = true; error = null
-                  scope.launch {
-                      try { val r = withContext(Dispatchers.IO) { callChat(msgs.toList()) }; msgs.add(Msg("model", r)); save(); speak(r) }
-                      catch (e: Exception) { error = if (e is java.io.IOException) "Network error. Check your connection and server." else e.message ?: "Something went wrong." }
-                      busy = false } }
-              fun send(t: String) { val x = t.trim(); if (x.isEmpty() || busy) return; tts?.stop(); msgs.add(Msg("user", x)); save(); input = ""; ask() }
-
-              val mic = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-                  r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { send(it) } }
-              LaunchedEffect(msgs.size, busy) { if (msgs.isNotEmpty()) list.animateScrollToItem(msgs.size) }
-
-              Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0A1A3A), Bg))).systemBarsPadding().imePadding()) {
-                  Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                      Orb(busy); Spacer(Modifier.width(12.dp))
-                      Text("AETHER", color = Tx, letterSpacing = 5.sp, modifier = Modifier.weight(1f))
-                      TextButton({ bnMic = !bnMic }) { Text(if (bnMic) "বাং" else "EN") }
-                      TextButton({ speakOn = !speakOn; if (!speakOn) tts?.stop() }) { Text(if (speakOn) "🔊" else "🔇") }
-                      TextButton({ msgs.clear(); save(); error = null }) { Text("⟲") }
-                  }
-                  LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                      if (msgs.isEmpty()) item { Text("Hello. I'm AETHER.\nআমি ইথার — বাংলা বা English-এ কথা বলুন।", color = Color(0xFF7E94B8), modifier = Modifier.padding(24.dp)) }
-                      items(msgs) { m -> Bubble(m.text, m.role == "user") }
-                      if (busy) item { Dots() }
-                      error?.let { e -> item { Row(verticalAlignment = Alignment.CenterVertically) { Text(e, color = Err, modifier = Modifier.weight(1f)); TextButton({ ask() }) { Text("Retry", color = Err) } } } }
-                  }
-                  Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                      FilledTonalIconButton({ tts?.stop(); mic.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (bnMic) "bn-BD" else "en-US")) }) { Text("🎤") }
-                      OutlinedTextField(input, { input = it }, Modifier.weight(1f).padding(horizontal = 8.dp), placeholder = { Text("Message AETHER…") }, maxLines = 4, shape = RoundedCornerShape(24.dp))
-                      FilledIconButton({ send(input) }, enabled = !busy) { Text("➤") }
-                  }
-              }
-          }
-
-          @Composable fun Bubble(t: String, user: Boolean) = Box(Modifier.fillMaxWidth(), contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart) {
-              Text(t, color = Tx, modifier = Modifier.widthIn(max = 300.dp).background(if (user) Color(0xFF0E2A52) else Panel, RoundedCornerShape(16.dp)).padding(12.dp)) }
-
-          @Composable fun Dots() { val a by rememberInfiniteTransition(label = "d").animateFloat(0.2f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "a")
-              Text("● ● ●", color = Cy, modifier = Modifier.alpha(a).background(Panel, RoundedCornerShape(16.dp)).padding(12.dp)) }
-
-          @Composable fun Orb(busy: Boolean) { val s by rememberInfiniteTransition(label = "o").animateFloat(1f, 1.15f, infiniteRepeatable(tween(if (busy) 600 else 2000), RepeatMode.Reverse), label = "s")
-              Box(Modifier.size(34.dp).scale(s).background(Brush.radialGradient(listOf(Color.White, Cy, Color(0xFF075A73))), CircleShape)) }
-          AETHER_EOF
+      - name: Validate Gradle configuration
+        run: gradle tasks --no-daemon --stacktrace
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK output
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AETHER-Android-Debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Build Reports
+      - name: Upload build reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: AETHER-Build-Error-Reports
           path: |
-            **/build/reports/
+            app/build/reports/
+            app/build/outputs/logs/
           if-no-files-found: ignore
           retention-days: 7
