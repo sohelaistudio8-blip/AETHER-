@@ -37,6 +37,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-sdk-licenses: true
 
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
